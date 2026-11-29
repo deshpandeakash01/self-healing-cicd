@@ -27,16 +27,19 @@ failed run ─► ingest ─► triage ──► confident flaky failure ──�
 5. **Act:** a fix is one commit on a new `self-heal/…` branch, and a pull request is opened against the branch that failed. The agent never pushes to an existing branch of yours.
 6. **Verify and retry:** the agent waits for CI on the fix. If CI is still red, it reads the new log and tries once more on the same pull request. After that it hands over.
 
-**The model queue.** Free LLM tiers are small and often busy, so the agent works through a queue of free models, best first:
+**The model queue.** Free LLM tiers are small and often busy, so the agent works through a queue of models, best first. All are free except position 2, a very cheap paid route (about $0.04 / $0.17 per million tokens in / out) used when Gemini is busy or out of quota:
 
 | # | Model | Provider | May open fix PRs |
 |---|---|---|---|
 | 1 | `gemini-4-hydrogen` | Gemini | yes |
-| 2 | `openai/gpt-oss-120b` | Groq | yes |
+| 2 | `openai/gpt-oss-120b` (paid) | OpenRouter | yes |
 | 3 | `nvidia/nemotron-3-ultra-550b-a55b:free` | OpenRouter | yes |
 | 4 | `gemini-3.5-flash` | Gemini | yes |
-| 5 | `llama-3.3-70b-versatile` | Groq | no, diagnose only |
-| 6 | `google/gemma-4-26b-a4b-it:free` | OpenRouter | no, diagnose only |
+| 5 | `openai/gpt-oss-120b` | Groq | yes |
+| 6 | `llama-3.3-70b-versatile` | Groq | no, diagnose only |
+| 7 | `google/gemma-4-26b-a4b-it:free` | OpenRouter | no, diagnose only |
+
+Groq's free tier allows 8,000 tokens a minute, which a long investigation outgrows, so Groq sits fifth. To stay completely free, leave out position 2 with `SH_MODEL_QUEUE` or the Action's `model-queue` input.
 
 When a model is busy (503, timeout) it rests for a few minutes. When it runs out of its daily quota it is skipped until the reset. The **next model continues the same investigation**, given the earlier steps as plain text, so nothing read so far is lost. Only providers whose key is set join the queue. The queue remembers resting models between runs. Change it with `SH_MODEL_QUEUE` (`provider:model[@diagnose], ...`) or `--models`. Positions 1 and 4 are measured on the test repository; the others are ranked from their providers' descriptions, to be re-ranked from test results.
 

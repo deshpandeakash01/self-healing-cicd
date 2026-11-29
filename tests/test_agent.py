@@ -799,7 +799,8 @@ def test_model_queue_order_tiers_and_keys(tmp):
     # the default queue: best first, Gemini slots from the old settings
     default = [s.id for s in mq.configured_queue(main="gemini-4-hydrogen", fallback="gemini-3.5-flash")]
     assert default[0] == "gemini:gemini-4-hydrogen" and default[3] == "gemini:gemini-3.5-flash"
-    assert default[1] == "groq:openai/gpt-oss-120b" and len(default) == 6
+    assert default[1] == "openrouter:openai/gpt-oss-120b" and len(default) == 7   # 3.57
+    assert default[4] == "groq:openai/gpt-oss-120b"
     assert "gemini:gemini-3.5-flash" not in [s.id for s in mq.configured_queue(fallback="")]
     # only providers with a key are used
     said = []

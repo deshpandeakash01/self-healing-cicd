@@ -71,11 +71,18 @@ PROVIDERS = {
 #   gemini-3.5-flash       measured: weaker (missed a fault, dropped pins)
 #   llama-3.3-70b (Groq)   older (2024) model: diagnose only
 #   gemma-4-26b            small model with native function calling: diagnose only
+#   3.57 re-rank from the test campaign: Groq's free tier caps gpt-oss-120b at
+#   8,000 tokens a minute, so a long investigation spends minutes in rate
+#   pauses and is then refused outright (413, one request > 8,000 tokens).
+#   The same model on OpenRouter's PAID route has no such cap and costs about
+#   $0.04 / $0.17 per million tokens in / out (well under a cent a case); it
+#   is used only when Gemini is busy or out of quota. Groq moves to fifth.
 DEFAULT_QUEUE = ", ".join([
     "gemini:{main}",
-    "groq:openai/gpt-oss-120b",
+    "openrouter:openai/gpt-oss-120b",
     "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free",
     "gemini:{fallback}",
+    "groq:openai/gpt-oss-120b",
     "groq:llama-3.3-70b-versatile@diagnose",
     "openrouter:google/gemma-4-26b-a4b-it:free@diagnose",
 ])
