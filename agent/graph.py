@@ -139,6 +139,12 @@ Rules
   in the pull request so the reviewer checks them first.
 - Never delete, skip or weaken a test to make it pass. Never edit CI workflow
   files (.github/) or anything holding secrets; such edits are rejected.
+- When code and a test disagree, decide which one is wrong. Do NOT invent new
+  behaviour in the code (a tax, an offset, a magic number, a special case)
+  just to make one assertion pass: if the code does what its name, comments
+  and other tests say, the test's expected value is the likelier mistake.
+  Correcting a wrong expected value is allowed (it is not weakening the
+  test). If you cannot tell which one is wrong, escalate.
 - If you are not sure of the cause or the fix, escalate. A wrong fix is worse
   than no fix.
 - You have at most {max_steps} steps. Do not repeat a tool call.
@@ -425,6 +431,7 @@ class Agent:
         self.ctx.files_read_full = set()
         self.ctx.read_counts = {}
         self.ctx.coverage_warned = False
+        self.ctx.fitting_warned = False
         self.ctx.job_name = out.get("job_name") or state.get("job_name") or ""
         self.ctx.proposal = None
         self.ctx.tree = None          # the file list is fetched again at the new ref

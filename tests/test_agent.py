@@ -1171,6 +1171,32 @@ def test_a_fix_that_ignores_another_failed_job_is_asked_about_it_once(tmp):
     assert submit.invoke(args) == "Diagnosis received."
 
 
+def test_code_bent_to_fit_a_test_is_questioned_once(tmp):
+    """3.60: cpp medium, twice: 'Apply a 4% tax to the line total as expected
+    by the tests' instead of correcting the test's wrong expected value."""
+    from agent.tools import Context, make_tools, looks_like_test_path
+    gh = FakeGitHub(FILES, [job(1, LOG_TEST)])
+    bent = {"category": "test_failure", "root_cause": "add() should add 4", "action": "fix_pr",
+            "explanation": "calc.py", "file_edits": [{"path": "calc.py", "evidence": "code",
+            "why": "w", "replacements": [{"old": "a - b",
+                                          "new": "a + b + 4  # as expected by the tests"}]}]}
+    ctx = Context(gh=gh, ref="main", log_lines=["x"])
+    submit = next(t for t in make_tools(ctx) if t.name == "submit_diagnosis")
+    first = submit.invoke(bent)
+    assert first.startswith("ERROR: not accepted yet") and "calc.py" in first
+    assert "correct the test's expected value" in first and ctx.proposal is None
+    assert submit.invoke(bent) == "Diagnosis received."           # asked once only
+    # an honest code fix, and a correction of a test file, pass at once
+    honest = {**bent, "file_edits": [{**bent["file_edits"][0], "why": "add() must add",
+              "replacements": [{"old": "a - b", "new": "a + b"}]}]}
+    ctx = Context(gh=gh, ref="main", log_lines=["x"])
+    submit = next(t for t in make_tools(ctx) if t.name == "submit_diagnosis")
+    assert submit.invoke(honest) == "Diagnosis received."
+    assert looks_like_test_path("tests/orders_test.cpp") and looks_like_test_path("test/x.rb")
+    assert looks_like_test_path("src/test/kotlin/shop/OrdersTest.kt")
+    assert not looks_like_test_path("src/orders.cpp") and not looks_like_test_path("lib/shop.rb")
+
+
 def test_reading_the_same_file_again_and_again_gets_a_nudge(tmp):
     """3.57: ruby hard read lib/orders.rb six times and ran out of steps."""
     from agent.tools import Context, make_tools

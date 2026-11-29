@@ -54,6 +54,7 @@ class Context:
     tree: list | None = None          # every file path at `ref`, once fetched
     read_counts: dict = field(default_factory=dict)   # whole-file reads per path
     coverage_warned: bool = False     # the one "another job also failed" reminder
+    fitting_warned: bool = False      # the one "code bent to fit a test" question
     job_name: str = ""                # the job being healed
 
 
@@ -137,6 +138,37 @@ def uncovered_jobs(ctx: Context, root_cause: str, explanation: str,
         if not named and not any(start <= n <= end for n in cited):
             missing.append((name, start, end))
     return missing
+
+
+TEST_FITTING = re.compile(
+    r"(?:as\s+|is\s+)?(?:expected|required|demanded)\s+by\s+(?:the\s+)?(?:unit\s+)?tests?"
+    r"|to\s+(?:match|satisfy|fit|agree\s+with)\s+(?:the\s+)?(?:unit\s+)?tests?"
+    r"|so\s+(?:that\s+)?the\s+tests?\s+pass", re.I)
+
+
+def looks_like_test_path(path: str) -> bool:
+    parts = str(path).lower().replace("\\", "/").split("/")
+    return any(p in ("test", "tests", "spec", "specs", "__tests__") for p in parts[:-1]) \
+        or any(w in parts[-1] for w in ("test", "spec"))
+
+
+def fitted_to_test_edits(edits: list) -> list[tuple[str, str]]:
+    """Edits to NON-test files that say they exist to satisfy a test
+    (3.60: cpp medium twice invented "a 4% tax ... as expected by the tests"
+    instead of correcting the test's wrong expected value). (path, phrase)."""
+    found = []
+    for e in edits:
+        path = str(e.get("path") or "")
+        if looks_like_test_path(path):
+            continue
+        texts = [str(e.get("why") or ""), str(e.get("content") or "")]
+        texts += [str((r or {}).get("new") or "") for r in e.get("replacements") or []]
+        for t in texts:
+            m = TEST_FITTING.search(t)
+            if m:
+                found.append((path, m.group(0)))
+                break
+    return found
 
 
 def repo_files(ctx: Context) -> list[str] | None:
@@ -340,6 +372,18 @@ def make_tools(ctx: Context) -> list:
                         "job fails for a DIFFERENT reason, add its fix to the SAME "
                         "proposal; if your fix already makes it pass, say so in "
                         "the explanation. Then call submit_diagnosis again.")
+            fitting = [] if ctx.fitting_warned else fitted_to_test_edits(edits)
+            if fitting:
+                ctx.fitting_warned = True                # asked once, never again
+                where = "; ".join(f"{p} ('{w}')" for p, w in fitting)
+                return ("ERROR: not accepted yet. Your change to " + where + " alters "
+                        "the code's behaviour so that a test passes. First decide "
+                        "whether the TEST is wrong: if the code does what its name, "
+                        "comments and other tests say, correct the test's expected "
+                        "value instead (that is allowed). Change the code only if "
+                        "it is genuinely wrong - then say in the explanation where "
+                        "the correct behaviour is specified - or escalate if you "
+                        "cannot tell. Then call submit_diagnosis again.")
         ctx.proposal = {
             "category": category,
             "root_cause": root_cause,
