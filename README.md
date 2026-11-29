@@ -32,7 +32,7 @@ failed run ─► ingest ─► triage ──► confident flaky failure ──�
 | # | Model | Provider | May open fix PRs |
 |---|---|---|---|
 | 1 | `gemini-4-hydrogen` | Gemini | yes |
-| 2 | `openai/gpt-oss-120b` (paid) | OpenRouter | yes |
+| 2 | `openai/gpt-oss-120b:exacto` (paid) | OpenRouter | yes |
 | 3 | `nvidia/nemotron-3-ultra-550b-a55b:free` | OpenRouter | yes |
 | 4 | `gemini-3.5-flash` | Gemini | yes |
 | 5 | `openai/gpt-oss-120b` | Groq | yes |
@@ -41,7 +41,7 @@ failed run ─► ingest ─► triage ──► confident flaky failure ──�
 
 Groq's free tier allows 8,000 tokens a minute, which a long investigation outgrows, so Groq sits fifth. To stay completely free, leave out position 2 with `SH_MODEL_QUEUE` or the Action's `model-queue` input.
 
-When a model is busy (503, timeout) it rests for a few minutes. When it runs out of its daily quota it is skipped until the reset. The **next model continues the same investigation**, given the earlier steps as plain text, so nothing read so far is lost. Only providers whose key is set join the queue. The queue remembers resting models between runs. Change it with `SH_MODEL_QUEUE` (`provider:model[@diagnose], ...`) or `--models`. Positions 1 and 4 are measured on the test repository; the others are ranked from their providers' descriptions, to be re-ranked from test results.
+When a model is busy (503, timeout) or answers with nothing at all, it rests for a few minutes. When it runs out of its daily quota it is skipped until the reset. The **next model continues the same investigation**, given the earlier steps as plain text, so nothing read so far is lost. Only providers whose key is set join the queue. The queue remembers resting models between runs. Change it with `SH_MODEL_QUEUE` (`provider:model[@diagnose], ...`) or `--models`. Positions 1 and 4 are measured on the test repository; the others are ranked from their providers' descriptions, to be re-ranked from test results.
 
 **What backs each change.** An early failure can hide later ones: a broken install stops lint and tests from ever running. The agent may fix faults it finds by reading the code, but it labels every edit either as backed by the CI log (with line numbers) or as found in the code only. "Log" claims are checked against the cited lines. The pull request lists code-only changes separately, under *please check these first*.
 
@@ -77,7 +77,7 @@ agent/              the agent (LangGraph graph, tools, guardrail, GitHub client,
   evaluate.py       scores rules / classifier / LLM / cascade on hand-labelled logs
 clean_and_label.py  log cleaning used by triage (and, originally, dataset labelling)
 data/classifier_logreg_shared_final.joblib   the trained classifier (scikit-learn 1.9.0)
-tests/test_agent.py 57 tests with a stand-in LLM and a stand-in GitHub; no key, no network
+tests/test_agent.py 59 tests with a stand-in LLM and a stand-in GitHub; no key, no network
 tests/fixtures/     four real failed-CI logs the tests use
 test_repo/          the demo repository: code, its CI, the Self-heal workflow, break_it.py
 export_agent_repo.py older deployment helper (copies the agent to its own repo); not needed with the Action
@@ -91,7 +91,7 @@ Requires Python 3.12+.
 
 ```bash
 pip install -r requirements-agent.txt
-python tests/test_agent.py              # 56 of 56 passed, 1 skipped (needs research data)
+python tests/test_agent.py              # 58 of 58 passed, 1 skipped (needs research data)
 ```
 
 The run commands below need settings in your environment, never in a file:

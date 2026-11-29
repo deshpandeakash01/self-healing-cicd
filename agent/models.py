@@ -79,7 +79,7 @@ PROVIDERS = {
 #   is used only when Gemini is busy or out of quota. Groq moves to fifth.
 DEFAULT_QUEUE = ", ".join([
     "gemini:{main}",
-    "openrouter:openai/gpt-oss-120b",
+    "openrouter:openai/gpt-oss-120b:exacto",      # 3.58: hosts best at tool calls
     "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free",
     "gemini:{fallback}",
     "groq:openai/gpt-oss-120b",
@@ -196,7 +196,9 @@ def retry_after(text: str) -> float | None:
 
 
 def classify(error: Exception) -> tuple[str, float | None]:
-    """(kind, seconds): kind is busy | rate | quota | auth | missing | rejected | error."""
+    """(kind, seconds): kind is busy | rate | quota | empty | auth | missing | rejected | error."""
+    if isinstance(error, EmptyAnswer):
+        return "empty", BUSY_REST
     text = f"{type(error).__name__}: {error}"
     low = text.lower()
     status = _status(error)
@@ -233,6 +235,13 @@ def next_reset(provider: str, now: float) -> float:
     local = datetime.fromtimestamp(now, tz)
     midnight = (local + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
     return midnight.timestamp()
+
+
+class EmptyAnswer(RuntimeError):
+    """The model answered with nothing: no text and no tool call (3.58: the
+    paid gpt-oss-120b route on OpenRouter did this on php and cpp cases, and
+    the agent escalated after a nudge). Treated like a busy model: it rests
+    briefly and the next model continues the investigation."""
 
 
 class QueueUnavailable(RuntimeError):
@@ -392,7 +401,7 @@ class _Bound:
                     q.waited += wait
                     tried.clear()
                     continue
-                busy = any(r.kind in ("busy", "rate") and r.until != float("inf")
+                busy = any(r.kind in ("busy", "rate", "empty") and r.until != float("inf")
                            for r in q.rest.values())
                 raise QueueUnavailable(
                     "every model in the queue is "
@@ -404,6 +413,10 @@ class _Bound:
                 ai = chat.invoke(portable(messages, spec.id))
             except Exception as e:                       # noqa: BLE001
                 q._mark(spec, e)
+                tried.add(spec.id)
+                continue
+            if not getattr(ai, "tool_calls", None) and not str(ai.content or "").strip():
+                q._mark(spec, EmptyAnswer("answered with no text and no tool call"))
                 tried.add(spec.id)
                 continue
             if previous and previous != spec.id:

@@ -53,6 +53,8 @@ class Context:
     proposal: dict | None = None      # filled in by submit_diagnosis
     tree: list | None = None          # every file path at `ref`, once fetched
     read_counts: dict = field(default_factory=dict)   # whole-file reads per path
+    coverage_warned: bool = False     # the one "another job also failed" reminder
+    job_name: str = ""                # the job being healed
 
 
 class Replacement(BaseModel):
@@ -99,6 +101,42 @@ def _cap(text: str, limit: int | None = None) -> str:
 
 SKIP_DIRS = ("node_modules/", "vendor/", "target/", "build/", "dist/", ".git/",
              "__pycache__/", ".venv/", "venv/", ".gradle/", "bin/", "obj/")
+
+
+ALSO_FAILED = re.compile(r"^===== ALSO FAILED IN THIS RUN: job '(.+?)'")
+
+
+def other_job_sections(log_lines: list) -> list[tuple[str, int, int]]:
+    """(job name, first line, last line) of each other failed job's log that
+    was appended after the main log (1-based, as the tools number lines)."""
+    starts = [(i + 1, m.group(1)) for i, line in enumerate(log_lines or [])
+              if (m := ALSO_FAILED.match(str(line).strip()))]
+    out = []
+    for k, (start, name) in enumerate(starts):
+        end = starts[k + 1][0] - 1 if k + 1 < len(starts) else len(log_lines)
+        out.append((name, start, end))
+    return out
+
+
+def uncovered_jobs(ctx: Context, root_cause: str, explanation: str,
+                   edits: list) -> list[tuple[str, int, int]]:
+    """Other failed jobs that a fix_pr diagnosis neither names nor cites a log
+    line of (3.59: cpp/scala hard fixed the test job and ignored lint)."""
+    from .guardrail import parse_line_spec
+    text = f"{root_cause} {explanation}".lower()
+    cited = set()
+    for e in edits:
+        cited.update(parse_line_spec(str(e.get("log_lines") or ""), len(ctx.log_lines)))
+        text += " " + str(e.get("why") or "").lower()
+    missing = []
+    for name, start, end in other_job_sections(ctx.log_lines):
+        base = (ctx.job_name or "").split()[:1]
+        if name.split()[:1] == base and base:   # a sibling of the healed job ("test",
+            continue                            # "test (3.12)"): same failure, already the subject
+        named = re.search(rf"\b{re.escape(name.lower())}\b", text) is not None
+        if not named and not any(start <= n <= end for n in cited):
+            missing.append((name, start, end))
+    return missing
 
 
 def repo_files(ctx: Context) -> list[str] | None:
@@ -291,6 +329,17 @@ def make_tools(ctx: Context) -> list:
                         "cannot be applied:\n- " + "\n- ".join(problems)
                         + "\nRead the lines again, correct the edit and call "
                           "submit_diagnosis again, or escalate.")
+            missing = [] if ctx.coverage_warned else \
+                uncovered_jobs(ctx, root_cause, explanation, edits)
+            if missing:
+                ctx.coverage_warned = True               # asked once, never again
+                jobs = "; ".join(f"'{n}' (log lines {a}-{b})" for n, a, b in missing)
+                return ("ERROR: not accepted yet. This run ALSO FAILED in "
+                        f"{jobs}, and your diagnosis neither names that job nor "
+                        "cites any of its log lines. Read those lines. If that "
+                        "job fails for a DIFFERENT reason, add its fix to the SAME "
+                        "proposal; if your fix already makes it pass, say so in "
+                        "the explanation. Then call submit_diagnosis again.")
         ctx.proposal = {
             "category": category,
             "root_cause": root_cause,

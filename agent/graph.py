@@ -424,6 +424,8 @@ class Agent:
                         or state.get("head_sha"))
         self.ctx.files_read_full = set()
         self.ctx.read_counts = {}
+        self.ctx.coverage_warned = False
+        self.ctx.job_name = out.get("job_name") or state.get("job_name") or ""
         self.ctx.proposal = None
         self.ctx.tree = None          # the file list is fetched again at the new ref
         return out

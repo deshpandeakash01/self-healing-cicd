@@ -799,7 +799,7 @@ def test_model_queue_order_tiers_and_keys(tmp):
     # the default queue: best first, Gemini slots from the old settings
     default = [s.id for s in mq.configured_queue(main="gemini-4-hydrogen", fallback="gemini-3.5-flash")]
     assert default[0] == "gemini:gemini-4-hydrogen" and default[3] == "gemini:gemini-3.5-flash"
-    assert default[1] == "openrouter:openai/gpt-oss-120b" and len(default) == 7   # 3.57
+    assert default[1] == "openrouter:openai/gpt-oss-120b:exacto" and len(default) == 7   # 3.57/3.58
     assert default[4] == "groq:openai/gpt-oss-120b"
     assert "gemini:gemini-3.5-flash" not in [s.id for s in mq.configured_queue(fallback="")]
     # only providers with a key are used
@@ -892,6 +892,25 @@ def test_queue_switches_model_mid_investigation(tmp):
     # the busy model rests (and the rest is remembered in the state file)
     saved = json.loads((Path(tmp) / "q.json").read_text(encoding="utf-8"))
     assert saved["gemini:a"]["kind"] == "busy"
+
+
+def test_an_empty_answer_hands_the_step_to_the_next_model(tmp):
+    """3.58: the paid route answered with nothing (no text, no tool call) and
+    the agent escalated after one nudge. Now the next model takes the step."""
+    a = FakeChat("openrouter:a", [call("read_repo_file", path="calc.py"),
+                                  AIMessage(content="")])
+    b = FakeChat("openrouter:b:free", fix_script()[1:])
+    q, _ = queue_of([a, b])
+    gh = FakeGitHub(FILES, [job(1, LOG_TEST)], ci=passes)
+    s = Agent(q, gh, dry_run=False, verbose=False).run(repo="o/r", run_id=100, job_id=1)
+    assert s["outcome"] == "healed" and s["model"] == "openrouter:b:free"
+    ev = audit()[-1]["queue_events"]
+    assert ev[0]["model"] == "openrouter:a" and ev[0]["kind"] == "empty"
+    # a model that answers with TEXT (no tool call) is not "empty": it is nudged
+    c = FakeChat("gemini:c", [AIMessage(content="I think it is calc.py")] + fix_script())
+    q, _ = queue_of([c])
+    s = Agent(q, gh, dry_run=False, verbose=False).run(repo="o/r", run_id=101, job_id=1)
+    assert s["outcome"] == "healed" and audit()[-1]["queue_events"] == []
 
 
 def test_queue_remembers_a_used_up_quota_until_the_reset(tmp):
@@ -1120,6 +1139,36 @@ def test_an_edit_cut_at_a_line_break_is_explained(tmp):
     assert len(problems) == 1 and "LINE BREAKS REMOVED" in problems[0]
     _, problems = g.apply_replacements(src, [{"old": "nothing like it", "new": "x"}])
     assert "was not found" in problems[0]                # ordinary miss unchanged
+
+
+def test_a_fix_that_ignores_another_failed_job_is_asked_about_it_once(tmp):
+    """3.59: cpp hard and scala hard fixed the test job and ignored the lint
+    job that also failed, so CI stayed red."""
+    from agent.tools import Context, make_tools
+    log = ["Error: test failed", "", "===== ALSO FAILED IN THIS RUN: job 'lint' (last 3 "
+           "lines of its log) =====", "orders.cpp:9: unused variable 'free_from'",
+           "error: warnings treated as errors"]
+    gh = FakeGitHub(FILES, [job(1, LOG_TEST)])
+    ctx = Context(gh=gh, ref="main", log_lines=log, job_name="test")
+    submit = next(t for t in make_tools(ctx) if t.name == "submit_diagnosis")
+    args = {"category": "test_failure", "root_cause": "add() subtracts", "action": "fix_pr",
+            "explanation": "calc.py", "file_edits": [{"path": "calc.py", "evidence": "code",
+            "why": "w", "replacements": [{"old": "a - b", "new": "a + b"}]}]}
+    first = submit.invoke(args)
+    assert first.startswith("ERROR: not accepted yet") and "'lint' (log lines 3-5)" in first
+    assert ctx.proposal is None
+    assert submit.invoke(args) == "Diagnosis received."           # asked once only
+    # naming the job, or citing one of its lines, is enough
+    for extra in ({"explanation": "calc.py; the lint failure has the same cause"},
+                  {"file_edits": [{**args["file_edits"][0], "evidence": "log", "log_lines": "4"}]}):
+        ctx = Context(gh=gh, ref="main", log_lines=log, job_name="test")
+        submit = next(t for t in make_tools(ctx) if t.name == "submit_diagnosis")
+        assert submit.invoke({**args, **extra}) == "Diagnosis received."
+    # a sibling with the healed job's own name is not "another" job
+    ctx = Context(gh=gh, ref="main", log_lines=[l.replace("'lint'", "'test (3.12)'") for l in log],
+                  job_name="test (3.11)")
+    submit = next(t for t in make_tools(ctx) if t.name == "submit_diagnosis")
+    assert submit.invoke(args) == "Diagnosis received."
 
 
 def test_reading_the_same_file_again_and_again_gets_a_nudge(tmp):
