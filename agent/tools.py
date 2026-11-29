@@ -52,6 +52,7 @@ class Context:
     files_read_full: set = field(default_factory=set)
     proposal: dict | None = None      # filled in by submit_diagnosis
     tree: list | None = None          # every file path at `ref`, once fetched
+    read_counts: dict = field(default_factory=dict)   # whole-file reads per path
 
 
 class Replacement(BaseModel):
@@ -216,6 +217,13 @@ def make_tools(ctx: Context) -> list:
         if start <= 0 and end <= 0:
             if len(text) <= config.MAX_FILE_READ_CHARS:
                 ctx.files_read_full.add(clean)       # may be replaced whole
+                n = ctx.read_counts[clean] = ctx.read_counts.get(clean, 0) + 1
+                if n >= 3:
+                    # 3.57: ruby hard read the same two files 6 times in a row
+                    # and ran out of steps. The content is the same; say so.
+                    return (f"[You have now read {clean} {n} times in this "
+                            "investigation and it has not changed. Use what you "
+                            "have: call submit_diagnosis.]\n" + text)
                 return text
             shown, size = 0, 0
             for line in lines:

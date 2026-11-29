@@ -423,6 +423,7 @@ class Agent:
         self.ctx.ref = (state.get("fix_branch") or out.get("head_sha")
                         or state.get("head_sha"))
         self.ctx.files_read_full = set()
+        self.ctx.read_counts = {}
         self.ctx.proposal = None
         self.ctx.tree = None          # the file list is fetched again at the new ref
         return out

@@ -1112,6 +1112,26 @@ def test_an_edit_cut_at_a_line_break_is_explained(tmp):
     text, problems = g.apply_replacements("    check(\n      10400)\n",
                                           [{"old": "      10400)", "new": "      10000)"}])
     assert problems == [] and "10000" in text           # the one-line way works
+    # 3.57: the other form - a multi-line 'old' with its line breaks removed
+    src = "  def shipping(total)\n    free_from = 1\n    total\n  end\n"
+    _, problems = g.apply_replacements(src, [{"old": "  def shipping(total)    free_from = 1"
+                                              "    total  end",
+                                              "new": "  def shipping(total)    total  end"}])
+    assert len(problems) == 1 and "LINE BREAKS REMOVED" in problems[0]
+    _, problems = g.apply_replacements(src, [{"old": "nothing like it", "new": "x"}])
+    assert "was not found" in problems[0]                # ordinary miss unchanged
+
+
+def test_reading_the_same_file_again_and_again_gets_a_nudge(tmp):
+    """3.57: ruby hard read lib/orders.rb six times and ran out of steps."""
+    from agent.tools import Context, make_tools
+    gh = FakeGitHub(FILES, [job(1, LOG_TEST)])
+    ctx = Context(gh=gh, ref="main", log_lines=["x"])
+    read = next(t for t in make_tools(ctx) if t.name == "read_repo_file")
+    first = read.invoke({"path": "calc.py"})
+    assert read.invoke({"path": "calc.py"}) == first
+    third = read.invoke({"path": "calc.py"})
+    assert third.startswith("[You have now read calc.py 3 times") and third.endswith(first)
 
 
 def test_a_second_rejection_escalates_and_says_why(tmp):

@@ -84,7 +84,17 @@ def apply_replacements(text: str, replacements: list) -> tuple[str, list[str]]:
                 "replacement per changed line")
             continue
         found = text.count(old)
-        if found == 0:
+        if found == 0 and "\n" not in old and "\n" in text and \
+                text.replace("\r\n", "\n").replace("\n", "").count(old) == 1:
+            # 3.57: ruby hard - nemotron's multi-line 'old' arrived with its
+            # line breaks removed ("def f(x)    y = 1    x end"). Say exactly that.
+            problems.append(
+                f"replacement {i}: 'old' matches the file only with its LINE BREAKS "
+                "REMOVED - the line breaks were lost on the way. Make each "
+                "replacement ONE line instead: the exact line to change as 'old' "
+                "and its corrected version as 'new' (to remove a line's text, give "
+                "an empty 'new'). Use one replacement per changed line")
+        elif found == 0:
             problems.append(f"replacement {i}: 'old' was not found in the file. It "
                             "must match the file exactly, including indentation")
         elif found > 1:
