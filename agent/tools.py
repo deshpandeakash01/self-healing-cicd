@@ -55,6 +55,7 @@ class Context:
     read_counts: dict = field(default_factory=dict)   # whole-file reads per path
     coverage_warned: bool = False     # the one "another job also failed" reminder
     fitting_warned: bool = False      # the one "code bent to fit a test" question
+    search_counts: dict = field(default_factory=dict)  # identical log searches
     job_name: str = ""                # the job being healed
 
 
@@ -212,10 +213,15 @@ def make_tools(ctx: Context) -> list:
         max_matches = max(1, min(int(max_matches), 50))
         hits = [f"{i}: {line[:400]}" for i, line in enumerate(ctx.log_lines, 1)
                 if rx.search(line)]
+        # 3.61: csharp medium ran search_log('LineTotal') eight times in a row.
+        n = ctx.search_counts[pattern] = ctx.search_counts.get(pattern, 0) + 1
+        note = (f"[You have now run this search {n} times in this investigation and "
+                "the log has not changed. Use what you have: call submit_diagnosis.]\n"
+                if n >= 3 else "")
         if not hits:
-            return f"No lines match. The log has {len(ctx.log_lines)} lines."
+            return note + f"No lines match. The log has {len(ctx.log_lines)} lines."
         more = f"\n... {len(hits) - max_matches} more matches" if len(hits) > max_matches else ""
-        return _cap("\n".join(hits[:max_matches]) + more)
+        return note + _cap("\n".join(hits[:max_matches]) + more)
 
     @tool
     def read_log_lines(start: int, end: int) -> str:

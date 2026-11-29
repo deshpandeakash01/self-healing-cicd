@@ -1197,6 +1197,36 @@ def test_code_bent_to_fit_a_test_is_questioned_once(tmp):
     assert not looks_like_test_path("src/orders.cpp") and not looks_like_test_path("lib/shop.rb")
 
 
+def test_a_diagnosis_written_as_text_is_taken_as_the_tool_call(tmp):
+    """3.61: csharp hard wrote a correct diagnosis as JSON text, twice, and the
+    run escalated after the nudge."""
+    args = {"category": "test_failure", "root_cause": "add() subtracts instead of adding",
+            "action": "fix_pr", "explanation": "Changed - to + in add().",
+            "file_edits": [{"path": "calc.py", "content": FIXED}]}
+    for reply in (json.dumps(args, indent=2),
+                  "Here is my diagnosis:\n```json\n" + json.dumps(args) + "\n```",
+                  json.dumps({"name": "submit_diagnosis", "arguments": args})):
+        gh = FakeGitHub(FILES, [job(1, LOG_TEST)], ci=passes)
+        llm = ScriptedLLM([call("read_repo_file", path="calc.py"), AIMessage(content=reply)])
+        s = Agent(llm, gh, dry_run=False, verbose=False).run(repo="o/r", run_id=100, job_id=1)
+        assert s["outcome"] == "healed" and llm.calls == 2, reply[:40]
+    # prose, or JSON that is not a diagnosis, is still nudged as before
+    from agent.graph import _diagnosis_in_text
+    assert _diagnosis_in_text(AIMessage(content="I think calc.py is wrong")) is None
+    assert _diagnosis_in_text(AIMessage(content='{"path": "calc.py"}')) is None
+
+
+def test_the_same_log_search_again_and_again_gets_a_nudge(tmp):
+    from agent.tools import Context, make_tools
+    ctx = Context(gh=None, log_lines=["a LineTotal b", "c"])
+    search = next(t for t in make_tools(ctx) if t.name == "search_log")
+    first = search.invoke({"pattern": "LineTotal"})
+    assert search.invoke({"pattern": "LineTotal"}) == first
+    third = search.invoke({"pattern": "LineTotal"})
+    assert third.startswith("[You have now run this search 3 times") and third.endswith(first)
+    assert not search.invoke({"pattern": "other"}).startswith("[You have")
+
+
 def test_reading_the_same_file_again_and_again_gets_a_nudge(tmp):
     """3.57: ruby hard read lib/orders.rb six times and ran out of steps."""
     from agent.tools import Context, make_tools

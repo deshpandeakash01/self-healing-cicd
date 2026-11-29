@@ -44,11 +44,12 @@ WHO DECIDES WHAT
 from __future__ import annotations
 
 import difflib
+import json
 import re
 import time
 from typing import TypedDict
 
-from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.graph import END, START, StateGraph
 
 from . import config, guardrail, memory
@@ -198,6 +199,30 @@ def _intended_fix(messages: list) -> str:
                                  f"{str(r.get('new'))[:200]!r}")
             return "".join(parts)
     return ""
+
+
+SUBMIT_KEYS = ("category", "root_cause", "action", "explanation", "file_edits")
+
+
+def _diagnosis_in_text(ai) -> dict | None:
+    """3.61: csharp hard - the model wrote a complete, correct diagnosis as
+    JSON in its reply instead of calling submit_diagnosis, twice, and the run
+    escalated. If a reply without tool calls holds one JSON object with at
+    least 'action' and 'root_cause', those are the arguments it meant."""
+    text = _text(ai).strip()
+    if not text or "{" not in text:
+        return None
+    fenced = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, re.S)
+    body = fenced.group(1) if fenced else text[text.find("{"):text.rfind("}") + 1]
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return None
+    if isinstance(data, dict) and isinstance(data.get("arguments"), dict):
+        data = data["arguments"]                 # {"name": ..., "arguments": {...}}
+    if not isinstance(data, dict) or not {"action", "root_cause"} <= set(data):
+        return None
+    return {k: data[k] for k in SUBMIT_KEYS if k in data}
 
 
 def _bind_submit_only(llm, submit_tool):
@@ -432,6 +457,7 @@ class Agent:
         self.ctx.read_counts = {}
         self.ctx.coverage_warned = False
         self.ctx.fitting_warned = False
+        self.ctx.search_counts = {}
         self.ctx.job_name = out.get("job_name") or state.get("job_name") or ""
         self.ctx.proposal = None
         self.ctx.tree = None          # the file list is fetched again at the new ref
@@ -649,6 +675,15 @@ class Agent:
                     "llm_error": text}
         waited = time.monotonic() - asked
         usage = getattr(ai, "usage_metadata", None) or {}
+        if not (getattr(ai, "tool_calls", None) or []):
+            args = _diagnosis_in_text(ai)
+            if args is not None:
+                self._say("[agent] diagnosis written as text: taken as submit_diagnosis")
+                ai = AIMessage(content="", tool_calls=[{
+                    "name": "submit_diagnosis", "args": args, "type": "tool_call",
+                    "id": f"from_text_{state.get('llm_steps', 0) + 1}"}],
+                    response_metadata=getattr(ai, "response_metadata", None) or {},
+                    usage_metadata=getattr(ai, "usage_metadata", None))
         calls = getattr(ai, "tool_calls", None) or []
         answered = (getattr(ai, "response_metadata", None) or {}).get("sh_model") or self.model
         self._say(f"[agent] step {state.get('llm_steps', 0) + 1}: "
