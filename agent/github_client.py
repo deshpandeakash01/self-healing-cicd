@@ -190,6 +190,13 @@ class GitHubClient:
         return {"path": data["path"], "sha": data["sha"],
                 "text": raw.decode("utf-8", errors="replace")}
 
+    def list_tree(self, ref: str) -> list[str]:
+        """Every file path in the repository at `ref`, in ONE request (3.54).
+        Listing folder by folder cost the agent up to 7 of its 15 steps in
+        deep layouts (src/main/kotlin/shop/...)."""
+        data = self._request("GET", f"/git/trees/{ref}", params={"recursive": "1"})
+        return sorted(e["path"] for e in data.get("tree", []) if e.get("type") == "blob")
+
     def list_dir(self, path: str = "", ref: str | None = None) -> list[dict]:
         """Returns [{"path", "type"}] for a directory ("file" or "dir")."""
         data = self._request("GET", f"/contents/{path.strip('/')}",

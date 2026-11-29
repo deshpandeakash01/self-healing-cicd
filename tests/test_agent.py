@@ -153,6 +153,10 @@ class FakeGitHub:
     def list_dir(self, path="", ref=None):
         return [{"path": p, "type": "file"} for p in sorted(self._tree(ref or "main"))]
 
+    def list_tree(self, ref):
+        self.tree_calls = getattr(self, "tree_calls", 0) + 1
+        return sorted(self._tree(ref))
+
     # writes
     def rerun_failed_jobs(self, run_id):
         self._w("rerun")
@@ -1045,6 +1049,71 @@ def test_last_step_must_submit_a_diagnosis(tmp):
     assert len(bound[0][0]) > 1                       # normal steps keep every tool
     assert "LAST step" in llm.seen[-1][-1].content    # only the last call is told
     assert all("LAST step" not in getattr(m[-1], "content", "") for m in llm.seen[:-1])
+
+
+DEEP_FILES = {"src/main/kotlin/shop/Calc.kt": "fun add(a: Int, b: Int) = a - b\n",
+              "src/test/kotlin/shop/CalcTest.kt": "check(add(2, 2) == 4)\n",
+              "node_modules/x/index.js": "junk\n",
+              ".github/workflows/ci.yml": "name: CI\n"}
+
+
+def test_the_file_list_comes_first_and_folders_list_recursively(tmp):
+    """3.54: in kotlin case-2 the model spent 7 of 15 steps walking
+    src -> src/main -> src/main/kotlin -> ... one folder at a time."""
+    gh = FakeGitHub(DEEP_FILES, [job(1, LOG_TEST)])
+    llm = ScriptedLLM([call("list_repo_files", path="src/main"),
+                       call("list_repo_files", path="src/main/kotlin/shop/Calc.kt"),
+                       call("list_repo_files", path="nope"),
+                       call("submit_diagnosis", category="test_failure", root_cause="x",
+                            action="escalate", explanation="y")])
+    Agent(llm, gh, dry_run=True, verbose=False).run(repo="o/r", run_id=100, job_id=1)
+    first = llm.seen[0][1].content
+    assert "Files in the repository" in first
+    assert "src/main/kotlin/shop/Calc.kt" in first and "src/test/kotlin/shop/CalcTest.kt" in first
+    assert "node_modules" not in first                        # dependency folders left out
+    listing = llm.seen[1][-1].content                         # one call, every level below
+    assert listing.strip() == "src/main/kotlin/shop/Calc.kt"
+    assert "is a file" in llm.seen[2][-1].content
+    assert "no folder 'nope'" in llm.seen[3][-1].content
+    assert gh.tree_calls == 1                                 # fetched once, then reused
+
+
+BAD_EDIT = [{"path": "calc.py", "evidence": "code",
+             "replacements": [{"old": "return a-b", "new": "return a + b"}]}]   # mis-quoted
+GOOD_EDIT = [{"path": "calc.py", "evidence": "code",
+              "replacements": [{"old": "a - b", "new": "a + b"}]}]
+
+
+def test_a_rejected_last_diagnosis_gets_one_correction(tmp):
+    """3.54: in kotlin case-2/3 the step-15 diagnosis was refused (an edit that
+    could not be applied) and the run gave up with 'step limit reached'."""
+    last = config.MAX_LLM_STEPS - 1
+    submit = lambda edits: (lambda m: call("submit_diagnosis", category="test_failure",
+                                           root_cause="add() subtracts", action="fix_pr",
+                                           explanation="calc.py", file_edits=edits))
+    steps = [lambda m: call("read_repo_file", path="calc.py")] * last + [
+        submit(BAD_EDIT), submit(GOOD_EDIT)]
+    gh = FakeGitHub(FILES, [job(1, LOG_TEST)], ci=passes)
+    llm = ScriptedLLM(steps)
+    s = Agent(llm, gh, dry_run=False, verbose=False).run(repo="o/r", run_id=100, job_id=1)
+    assert s["outcome"] == "healed" and llm.calls == config.MAX_LLM_STEPS + 1
+    assert "NOT accepted" in llm.seen[-1][-2].content            # the refusal ...
+    assert "final step" in llm.seen[-1][-1].content               # ... and the one retry
+
+
+def test_a_second_rejection_escalates_and_says_why(tmp):
+    last = config.MAX_LLM_STEPS - 1
+    bad = lambda m: call("submit_diagnosis", category="test_failure", root_cause="x",
+                         action="fix_pr", explanation="y", file_edits=BAD_EDIT)
+    steps = [lambda m: call("read_repo_file", path="calc.py")] * last + [bad, bad, bad]
+    gh = FakeGitHub(FILES, [job(1, LOG_TEST)], ci=passes)
+    llm = ScriptedLLM(steps)
+    s = Agent(llm, gh, dry_run=False, verbose=False).run(repo="o/r", run_id=100, job_id=1)
+    assert s["outcome"] == "escalated" and llm.calls == config.MAX_LLM_STEPS + 1
+    assert "not accepted" in s["proposal"]["explanation"]
+    assert "return a-b" in s["proposal"]["explanation"]           # the human sees the attempt
+    assert gh.writes == ["commit comment"]                        # no branch, no PR
+    assert "What it intended" in str(gh.commit_comments[-1])      # ... and so does the note
 
 
 def test_model_that_never_answers_is_nudged_then_escalated(tmp):

@@ -51,6 +51,7 @@ class Context:
     ref: str | None = None            # commit / branch the files are read at
     files_read_full: set = field(default_factory=set)
     proposal: dict | None = None      # filled in by submit_diagnosis
+    tree: list | None = None          # every file path at `ref`, once fetched
 
 
 class Replacement(BaseModel):
@@ -93,6 +94,37 @@ def _cap(text: str, limit: int | None = None) -> str:
     return text[:limit] + f"\n... [truncated, {len(text) - limit} more characters]"
 
 
+SKIP_DIRS = ("node_modules/", "vendor/", "target/", "build/", "dist/", ".git/",
+             "__pycache__/", ".venv/", "venv/", ".gradle/", "bin/", "obj/")
+
+
+def repo_files(ctx: Context) -> list[str] | None:
+    """Every file at ctx.ref (fetched once per investigation), without
+    dependency and build folders. None if the client cannot list a tree."""
+    if ctx.gh is None or not hasattr(ctx.gh, "list_tree"):
+        return None
+    if ctx.tree is None:
+        try:
+            paths = ctx.gh.list_tree(ctx.ref or "HEAD")
+        except Exception:                            # noqa: BLE001
+            return None
+        ctx.tree = [p for p in paths
+                    if not any(f"/{d}" in f"/{p}" for d in SKIP_DIRS)]
+    return ctx.tree
+
+
+def repo_map(ctx: Context, limit: int = 200) -> str | None:
+    """The file list for the first message, so the model does not spend its
+    steps walking folders (3.54)."""
+    files = repo_files(ctx)
+    if not files:
+        return None
+    shown = files[:limit]
+    more = f"\n... and {len(files) - limit} more (use list_repo_files)" \
+        if len(files) > limit else ""
+    return "\n".join(shown) + more
+
+
 def make_tools(ctx: Context) -> list:
     """Build the tool list bound to one investigation's context."""
 
@@ -125,10 +157,21 @@ def make_tools(ctx: Context) -> list:
 
     @tool
     def list_repo_files(path: str = "") -> str:
-        """List files and folders in a repository directory ("" is the root)."""
+        """List EVERY file under a repository folder, including all subfolders
+        ("" is the whole repository)."""
         if ctx.gh is None:
             return "ERROR: no repository connected in this run."
         clean = normalise_path(path) if path.strip(" /.") else ""
+        files = repo_files(ctx)
+        if files is not None:
+            prefix = clean.rstrip("/") + "/" if clean else ""
+            under = [f for f in files if f.startswith(prefix)]
+            if clean in files:
+                return f"{clean} is a file; read it with read_repo_file."
+            if not under:
+                return f"ERROR: no folder {clean!r} in the repository."
+            return _cap("\n".join(under[:300])
+                        + (f"\n... and {len(under) - 300} more" if len(under) > 300 else ""))
         try:
             entries = ctx.gh.list_dir(clean, ref=ctx.ref)
         except Exception as e:                       # noqa: BLE001

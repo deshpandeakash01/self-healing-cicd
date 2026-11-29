@@ -55,7 +55,7 @@ from . import config, guardrail, memory
 from .github_client import GitHubError, ReadOnlyError
 from .llm import model_name, thinking_level
 from .playbooks import CATEGORIES, PLAYBOOKS, guidance
-from .tools import Context, log_to_lines, make_tools
+from .tools import Context, log_to_lines, make_tools, repo_map
 from .triage import triage
 
 OK_CONCLUSIONS = ("success", "skipped", "neutral")
@@ -91,6 +91,7 @@ class State(TypedDict, total=False):
     other_jobs: list             # names of the other failed jobs of the same run
     other_jobs_log: str          # the end of their logs, appended for the LLM
     nudged: bool
+    final_retry: bool            # the one correction after a rejected last diagnosis
     proposal: dict | None
     previous: dict | None        # what was tried last time, for a retry
     # action
@@ -153,6 +154,43 @@ LAST_STEP_TEXT = (
     "for files you have read and only if you are confident; otherwise use "
     "action 'escalate' and say in the explanation what you found and what a "
     "person should look at next.")
+
+
+FINAL_RETRY_TEXT = (
+    "Your diagnosis above was NOT accepted (see the error). This is one extra, "
+    "final step: call submit_diagnosis again with the edit corrected - copy "
+    "the 'old' text exactly from the file as you read it - or use action "
+    "'escalate' and put the fix you intended in the explanation.")
+
+
+def _rejected_submission(messages: list) -> str | None:
+    """The error text if the model's latest submit_diagnosis was refused (an
+    edit that cannot be applied), else None."""
+    for m in reversed(messages or []):
+        if isinstance(m, ToolMessage):
+            if m.name == "submit_diagnosis" and str(m.content).startswith("ERROR"):
+                return str(m.content)
+            continue
+        break
+    return None
+
+
+def _intended_fix(messages: list) -> str:
+    """What the refused diagnosis wanted to do, for the person who takes over."""
+    for m in reversed(messages or []):
+        for c in getattr(m, "tool_calls", None) or []:
+            if c.get("name") != "submit_diagnosis":
+                continue
+            a = c.get("args") or {}
+            parts = [f"\nWhat it intended: {str(a.get('root_cause') or '')[:400]}"]
+            for e in (a.get("file_edits") or [])[:5]:
+                e = e if isinstance(e, dict) else getattr(e, "model_dump", dict)()
+                for r in (e.get("replacements") or [])[:3]:
+                    r = r if isinstance(r, dict) else getattr(r, "model_dump", dict)()
+                    parts.append(f"\n  {e.get('path')}: {str(r.get('old'))[:200]!r} -> "
+                                 f"{str(r.get('new'))[:200]!r}")
+            return "".join(parts)
+    return ""
 
 
 def _bind_submit_only(llm, submit_tool):
@@ -385,6 +423,7 @@ class Agent:
                         or state.get("head_sha"))
         self.ctx.files_read_full = set()
         self.ctx.proposal = None
+        self.ctx.tree = None          # the file list is fetched again at the new ref
         return out
 
     def _other_failed_jobs(self, run_id, job_id) -> dict:
@@ -534,6 +573,11 @@ class Agent:
                              f"{f['root_cause']} -> {f['action']}: {f['explanation']} "
                              f"(files: {', '.join(f['files']) or 'none'})")
 
+        files = repo_map(self.ctx) if self.online else None
+        if files:
+            lines += ["", "Files in the repository (read them with read_repo_file; "
+                          "no need to list folders):", files]
+
         if not self.online:
             lines += ["", "No repository is connected, so repository tools are "
                           "unavailable and nothing can be changed. Diagnose from "
@@ -548,7 +592,7 @@ class Agent:
                                       categories=_categories_text())
         self.ctx.proposal = None
         return {"messages": [SystemMessage(system), HumanMessage("\n".join(lines))],
-                "llm_steps": 0, "nudged": False, "proposal": None,
+                "llm_steps": 0, "nudged": False, "final_retry": False, "proposal": None,
                 "memory_hits": len(fixes), "tool_trace": []}
 
     def _give_up(self, reason: str) -> dict:
@@ -558,12 +602,26 @@ class Agent:
 
     def agent_node(self, state: State) -> dict:
         """One LLM call."""
-        if state.get("llm_steps", 0) >= config.MAX_LLM_STEPS:
-            self._say("[agent] step limit reached -> escalate")
-            return {"proposal": self._give_up(
-                f"Step limit of {config.MAX_LLM_STEPS} LLM calls reached.")}
         messages, llm = state["messages"], self.llm
-        if state.get("llm_steps", 0) == config.MAX_LLM_STEPS - 1:
+        extra = {}
+        if state.get("llm_steps", 0) >= config.MAX_LLM_STEPS:
+            rejected = _rejected_submission(messages)
+            if rejected and not state.get("final_retry"):
+                # 3.54: the last diagnosis was refused (an edit's "old" text
+                # did not match the file). Losing it to the step limit wasted
+                # the whole investigation (kotlin case-2/3), so ONE correction
+                # is allowed - still only submit_diagnosis.
+                self._say("[agent] last diagnosis rejected: one final correction")
+                messages = messages + [HumanMessage(FINAL_RETRY_TEXT)]
+                llm, extra = self.llm_last, {"final_retry": True}
+            else:
+                self._say("[agent] step limit reached -> escalate")
+                reason = f"Step limit of {config.MAX_LLM_STEPS} LLM calls reached."
+                if rejected:
+                    reason += (" Its last diagnosis was not accepted: " + rejected[:600]
+                               + _intended_fix(messages))
+                return {"proposal": self._give_up(reason)}
+        elif state.get("llm_steps", 0) == config.MAX_LLM_STEPS - 1:
             self._say("[agent] last step: the model must submit its diagnosis now")
             messages = messages + [HumanMessage(LAST_STEP_TEXT)]
             llm = self.llm_last
@@ -585,7 +643,7 @@ class Agent:
         self._say(f"[agent] step {state.get('llm_steps', 0) + 1}: "
                   + (", ".join(c["name"] for c in calls) or "no tool call")
                   + f"  ({waited:.0f}s" + (f", {answered}" if self.queue else "") + ")")
-        return {"messages": messages + [ai],
+        return {**extra, "messages": messages + [ai],
                 "step_models": state.get("step_models", []) + [answered],
                 "tool_trace": state.get("tool_trace", []) + [_trace(calls)],
                 "llm_steps": state.get("llm_steps", 0) + 1,
