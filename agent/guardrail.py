@@ -71,7 +71,17 @@ def apply_replacements(text: str, replacements: list) -> tuple[str, list[str]]:
             old = old.replace("\r\n", "\n").replace("\n", "\r\n")
             new = new.replace("\r\n", "\n").replace("\n", "\r\n")
         if old == new:
-            problems.append(f"replacement {i}: 'old' and 'new' are identical")
+            # 3.56: seen with nemotron in kotlin and scala - each edit arrived
+            # as just the FIRST line of the intended block, identical on both
+            # sides: multi-line text cut at a line break. Say so, and offer
+            # one-line edits, which avoid line breaks altogether.
+            problems.append(
+                f"replacement {i}: 'old' and 'new' are identical ({old[:60]!r}). "
+                "If you meant to change several lines, the text was probably cut "
+                "at a line break. Make each replacement ONE line instead: the "
+                "exact line to change as 'old' and its corrected version as "
+                "'new' (to remove a line's text, give an empty 'new'). Use one "
+                "replacement per changed line")
             continue
         found = text.count(old)
         if found == 0:

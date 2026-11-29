@@ -159,7 +159,8 @@ LAST_STEP_TEXT = (
 FINAL_RETRY_TEXT = (
     "Your diagnosis above was NOT accepted (see the error). This is one extra, "
     "final step: call submit_diagnosis again with the edit corrected - copy "
-    "the 'old' text exactly from the file as you read it - or use action "
+    "the 'old' text exactly from the file as you read it; if an edit came out "
+    "identical, use one replacement per changed LINE - or use action "
     "'escalate' and put the fix you intended in the explanation.")
 
 

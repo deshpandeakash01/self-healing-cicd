@@ -1101,6 +1101,18 @@ def test_a_rejected_last_diagnosis_gets_one_correction(tmp):
     assert "final step" in llm.seen[-1][-1].content               # ... and the one retry
 
 
+def test_an_edit_cut_at_a_line_break_is_explained(tmp):
+    """3.56: nemotron sent only the first line of each block, so old == new."""
+    from agent import guardrail as g
+    _, problems = g.apply_replacements("    check(\n      10400)\n",
+                                       [{"old": "    check(", "new": "    check("}])
+    assert len(problems) == 1 and "identical" in problems[0]
+    assert "cut at a line break" in problems[0] and "ONE line" in problems[0]
+    text, problems = g.apply_replacements("    check(\n      10400)\n",
+                                          [{"old": "      10400)", "new": "      10000)"}])
+    assert problems == [] and "10000" in text           # the one-line way works
+
+
 def test_a_second_rejection_escalates_and_says_why(tmp):
     last = config.MAX_LLM_STEPS - 1
     bad = lambda m: call("submit_diagnosis", category="test_failure", root_cause="x",

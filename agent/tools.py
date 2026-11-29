@@ -57,8 +57,10 @@ class Context:
 class Replacement(BaseModel):
     old: str = Field(description="Text to replace, copied EXACTLY from the file "
                                  "(with its indentation). Must occur exactly once "
-                                 "in the file; include neighbouring lines if needed.")
-    new: str = Field(description="The text that takes its place")
+                                 "in the file; include neighbouring lines if needed. "
+                                 "Prefer the smallest change - often ONE line.")
+    new: str = Field(description="The text that takes its place (must differ "
+                                 "from old; empty removes the text)")
 
 
 class FileEdit(BaseModel):
