@@ -1227,6 +1227,19 @@ def test_the_same_log_search_again_and_again_gets_a_nudge(tmp):
     assert not search.invoke({"pattern": "other"}).startswith("[You have")
 
 
+def test_a_saved_log_can_be_replayed_against_the_repo_at_its_commit(tmp):
+    """Replay of an old failure: the saved log, the files at that commit,
+    read-only, a proposal and no writes."""
+    gh = FakeGitHub(FILES, [job(1, LOG_TEST)])
+    llm = ScriptedLLM(fix_script())
+    s = Agent(llm, gh, dry_run=True, wait=False, verbose=False).run(
+        repo="o/r", raw_log=read(LOG_TEST), head_sha="main", job_name="test")
+    assert s["proposal"]["action"] == "fix_pr" and s["outcome"] == "dry_run"
+    assert gh.writes == []
+    assert "return a - b" in llm.seen[1][-1].content       # calc.py read at the commit
+    assert "Files in the repository" in llm.seen[0][1].content
+
+
 def test_reading_the_same_file_again_and_again_gets_a_nudge(tmp):
     """3.57: ruby hard read lib/orders.rb six times and ran out of steps."""
     from agent.tools import Context, make_tools

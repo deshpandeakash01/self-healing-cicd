@@ -180,6 +180,9 @@ def main(argv=None) -> int:
     ap.add_argument("--job-id", type=int,
                     help="failed job id (default: the run's first failed job)")
     ap.add_argument("--log-file", help="diagnose a saved raw log instead of a run")
+    ap.add_argument("--ref", metavar="SHA",
+                    help="with --log-file and --repo: read the repository's files at this "
+                         "commit (read-only replay of an old failure)")
     ap.add_argument("--live", action="store_true",
                     help="actually rerun jobs / open pull requests")
     ap.add_argument("--no-wait", action="store_true",
@@ -211,12 +214,14 @@ def main(argv=None) -> int:
         ap.error("give --log-file, or --repo with --run-id (or --job-id)")
     if args.live and args.log_file:
         ap.error("--live needs a real run (--repo and --run-id), not --log-file")
+    if args.ref and not (args.log_file and args.repo):
+        ap.error("--ref needs --log-file and --repo")
 
     if args.no_memory:
         config.MEMORY_TOP_K = 0
 
     gh = None
-    if args.repo and not args.log_file:
+    if args.repo and (not args.log_file or args.ref):
         if not os.environ.get("GITHUB_TOKEN"):
             print("GITHUB_TOKEN is not set.", file=sys.stderr)
             return 2
@@ -245,7 +250,8 @@ def main(argv=None) -> int:
         if args.log_file:
             with open(args.log_file, encoding="utf-8", errors="replace") as f:
                 raw = f.read()
-            return agent.run(raw_log=raw, job_name=os.path.basename(args.log_file))
+            return agent.run(repo=args.repo, raw_log=raw, head_sha=args.ref,
+                             job_name=os.path.basename(args.log_file))
         return agent.run(repo=args.repo, run_id=args.run_id, job_id=job_id)
 
     print(f"mode={args.mode}  " + ("LIVE - will write to GitHub" if args.live

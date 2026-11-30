@@ -1206,13 +1206,16 @@ class Agent:
 
     # ================================================================== run
     def run(self, *, repo: str | None = None, run_id=None, job_id=None,
-            raw_log: str | None = None, job_name: str = "") -> State:
-        """Handle one failed job. Give either job_id (online) or raw_log."""
+            raw_log: str | None = None, job_name: str = "",
+            head_sha: str | None = None) -> State:
+        """Handle one failed job. Give either job_id (online) or raw_log.
+        raw_log with a GitHub client and head_sha is a replay: the saved log,
+        and the repository's files as they were at that commit (read-only)."""
         if raw_log is None and (not self.online or job_id is None):
             raise ValueError("give raw_log, or a GitHub client plus job_id")
         state: State = {
             "repo": repo, "run_id": run_id, "job_id": job_id, "raw_log": raw_log,
-            "job_name": job_name, "attempt": 0, "reruns_done": 0,
+            "job_name": job_name, "head_sha": head_sha, "attempt": 0, "reruns_done": 0,
             "upstream_hops": 0, "llm_calls": 0, "llm_seconds": 0.0, "attempts": [],
             "started": time.monotonic(),
         }
