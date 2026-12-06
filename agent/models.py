@@ -77,6 +77,9 @@ PROVIDERS = {
 #   The same model on OpenRouter's PAID route has no such cap and costs about
 #   $0.04 / $0.17 per million tokens in / out (well under a cent a case); it
 #   is used only when Gemini is busy or out of quota. Groq moves to fifth.
+#   3.67: paid routes are used only when asked for (allow-paid-models /
+#   SH_ALLOW_PAID_MODELS=1), so a user's OpenRouter key never spends money
+#   by surprise. Without it the paid slot is simply left out.
 DEFAULT_QUEUE = ", ".join([
     "gemini:{main}",
     "openrouter:openai/gpt-oss-120b:exacto",      # 3.58: hosts best at tool calls
@@ -102,6 +105,12 @@ class ModelSpec:
     @property
     def id(self) -> str:
         return f"{self.provider}:{self.model}"
+
+    @property
+    def paid(self) -> bool:
+        """OpenRouter charges for every model without ':free' (Gemini and Groq
+        keys are free-tier keys unless their owner set up billing)."""
+        return self.provider == "openrouter" and not self.model.endswith(":free")
 
     def key(self, env=None) -> str | None:
         env = os.environ if env is None else env
@@ -146,12 +155,24 @@ def configured_queue(main: str | None = None, fallback: str | None = None) -> li
         text = DEFAULT_QUEUE.replace("{main}", main)
         text = (text.replace("{fallback}", fallback) if fallback
                 else ", ".join(p for p in text.split(", ") if "{fallback}" not in p))
+    own = bool(os.environ.get("SH_MODEL_QUEUE", "").strip())
     specs, seen = [], set()
     for s in parse_queue(text):
+        # A queue the user wrote is used as written; the built-in one has its
+        # paid slot only when paid models are allowed.
+        if s.paid and not own and not config.ALLOW_PAID_MODELS:
+            continue
         if s.id not in seen:                     # e.g. main == fallback
             seen.add(s.id)
             specs.append(s)
     return specs
+
+
+def paid_left_out() -> list[str]:
+    """The built-in queue's paid models that are not used (not allowed)."""
+    if os.environ.get("SH_MODEL_QUEUE", "").strip() or config.ALLOW_PAID_MODELS:
+        return []
+    return [s.id for s in parse_queue(DEFAULT_QUEUE) if s.paid]
 
 
 def make_chat(spec: ModelSpec):
@@ -500,4 +521,7 @@ def build_queue(env=None, say=print, **kw) -> ModelQueue:
     skipped = [s.id for s in specs if not s.key(env)]
     if skipped:
         say("[queue] no key for: " + ", ".join(skipped))
+    paid = paid_left_out()
+    if paid and any(s.provider == "openrouter" for s in usable):
+        say("[queue] paid model(s) not used (allow-paid-models is off): " + ", ".join(paid))
     return ModelQueue(usable, say=say, state_path=kw.pop("state_path", config.QUEUE_STATE), **kw)

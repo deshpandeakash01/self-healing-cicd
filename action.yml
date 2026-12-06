@@ -25,8 +25,9 @@
 
 name: Self-healing CI
 description: >-
-  Diagnose a failed CI run with a classifier and Gemini, then re-run it,
-  open a fix pull request, or hand it to a person - and check CI afterwards.
+  Diagnose a failed CI run with a classifier and a queue of free LLMs, then
+  re-run it, open a fix pull request, or hand it to a person - and check CI
+  afterwards.
 author: deshpandeakash01
 branding:
   icon: activity
@@ -51,9 +52,18 @@ inputs:
     required: false
     default: ""
   openrouter-api-key:
-    description: An OpenRouter API key (free models; adds them to the queue).
+    description: >-
+      An OpenRouter API key (adds OpenRouter's FREE models to the queue; its
+      paid model is used only with allow-paid-models).
     required: false
     default: ""
+  allow-paid-models:
+    description: >-
+      "true" also uses the default queue's paid model (gpt-oss-120b on
+      OpenRouter, about $0.04 / $0.17 per million tokens in / out, charged to
+      the OpenRouter key's credit). Default "false": free models only.
+    required: false
+    default: "false"
   model-queue:
     description: >-
       The model queue, best first: "provider:model[@diagnose], ..." with
@@ -157,6 +167,7 @@ runs:
         GROQ_API_KEY: ${{ inputs.groq-api-key }}
         OPENROUTER_API_KEY: ${{ inputs.openrouter-api-key }}
         SH_MODEL_QUEUE: ${{ inputs.model-queue }}
+        SH_ALLOW_PAID_MODELS: ${{ inputs.allow-paid-models }}
         SH_QUEUE_STATE: ${{ runner.temp }}/self-heal-queue/state.json
         SH_GEMINI_MODEL: ${{ inputs.model }}
         SH_GEMINI_FALLBACK_MODEL: ${{ inputs.fallback-model }}

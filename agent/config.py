@@ -53,6 +53,13 @@ CONFIDENCE_THRESHOLD = _float("SH_CONFIDENCE_THRESHOLD", 0.6)
 # >= 0.6" was right only 55% of the time, against 85% at >= 0.8.
 DIRECT_RERUN_THRESHOLD = _float("SH_DIRECT_RERUN_THRESHOLD", 0.8)
 
+# Even then, one short LLM call must agree before the job is re-run. In the
+# replay of real failures (PROJECT_LOG 3.64) re-runs decided by the classifier
+# alone were unreliable. If the model disagrees, the failure is investigated.
+# 0 = the old behaviour (re-run on the classifier's word alone).
+CONFIRM_RERUN = _int("SH_CONFIRM_RERUN", 1) == 1
+CONFIRM_LOG_LINES = _int("SH_CONFIRM_LOG_LINES", 150)    # log lines it is shown
+
 # How the classifier and the LLM are combined (needed for the evaluation):
 #   cascade          classifier first; LLM investigates unless the classifier
 #                    alone is enough (confident flaky_infra -> rerun)
@@ -86,6 +93,9 @@ GEMINI_THINKING_LEVEL = os.environ.get("SH_GEMINI_THINKING_LEVEL", "").strip().l
 MODEL_QUEUE = os.environ.get("SH_MODEL_QUEUE", "").strip()
 QUEUE_STATE = os.environ.get("SH_QUEUE_STATE") or str(PROJECT_ROOT / "data" / "model_queue_state.json")
 QUEUE_MAX_WAIT = float(os.environ.get("SH_QUEUE_MAX_WAIT") or 180)   # seconds
+# Paid models (OpenRouter routes without ":free") are used only when this is
+# on. Off by default, so nobody's key spends money by surprise (3.67).
+ALLOW_PAID_MODELS = os.environ.get("SH_ALLOW_PAID_MODELS", "").strip().lower() in ("1", "true", "yes")
 
 MAX_LLM_STEPS = _int("SH_MAX_LLM_STEPS", 15)       # LLM calls per investigation
 MAX_FIX_ATTEMPTS = _int("SH_MAX_FIX_ATTEMPTS", 2)  # actions tried per incident
@@ -106,6 +116,10 @@ MAX_REPLACEMENTS = _int("SH_MAX_REPLACEMENTS", 10)
 PROTECTED_PREFIXES = (".github/", ".git/")
 PROTECTED_NAMES = (".env", ".npmrc", ".pypirc", "id_rsa")
 PROTECTED_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
+
+# Run the repository's formatter (gofmt, rustfmt, black, prettier) on edited
+# files, keeping only its changes next to the fix (agent/formatters.py, 3.67).
+FORMAT_EDITS = _int("SH_FORMAT_EDITS", 1) == 1
 
 # --- Tools -------------------------------------------------------------------
 MAX_TOOL_OUTPUT_CHARS = _int("SH_MAX_TOOL_OUTPUT_CHARS", 6_000)

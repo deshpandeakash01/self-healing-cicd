@@ -22,6 +22,8 @@ RUN (from the project root)
 """
 
 import json
+import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -32,7 +34,7 @@ if str(ROOT) not in sys.path:
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage  # noqa: E402
 
-from agent import config, guardrail, memory  # noqa: E402
+from agent import config, formatters, guardrail, memory  # noqa: E402
 from agent.github_client import ReadOnlyError  # noqa: E402
 from agent.graph import Agent  # noqa: E402
 
@@ -266,15 +268,65 @@ def passes(tree):
 
 
 # --------------------------------------------------------------------- tests
-def test_flaky_is_rerun_without_calling_the_llm(tmp):
+CONFIRMED = call("submit_diagnosis", category="flaky_infra", action="rerun",
+                 root_cause="etcd test cluster timed out", explanation="transient")
+
+
+def test_flaky_rerun_is_confirmed_by_one_llm_call(tmp):
+    """3.67: a confident flaky_infra label still needs ONE LLM call to agree."""
     gh = FakeGitHub(FILES, [job(1, LOG_FLAKY)])
-    llm = ScriptedLLM([])
+    llm = ScriptedLLM([CONFIRMED])
     s = Agent(llm, gh, dry_run=False, verbose=False).run(repo="o/r", run_id=100, job_id=1)
     assert s["outcome"] == "healed"
-    assert llm.calls == 0 and s["llm_calls"] == 0
+    assert llm.calls == 1 and s["llm_calls"] == 1
     assert gh.writes == ["rerun"]
-    assert audit()[0]["attempts"][0]["proposal"]["source"] == "classifier"
+    asked = llm.seen[0][1].content
+    assert "'flaky_infra' with confidence 0.97" in asked
+    assert asked.rstrip().endswith("Cleaning up orphan processes")   # the log's end is shown
+    p = audit()[0]["attempts"][0]["proposal"]
+    assert p["source"] == "classifier+llm"
+    assert p["root_cause"] == "etcd test cluster timed out"
     assert len(memory.recall_fixes(s["triage"]["cleaned_log"])) == 1
+
+
+def test_a_rerun_the_llm_does_not_confirm_is_investigated(tmp):
+    gh = FakeGitHub(FILES, [job(1, LOG_FLAKY)])
+    llm = ScriptedLLM([
+        call("submit_diagnosis", category="test_failure", action="escalate",
+             root_cause="an assertion fails", explanation="not transient"),
+        call("submit_diagnosis", category="test_failure", action="escalate",
+             root_cause="TestKV fails on every run", explanation="needs a person")])
+    s = Agent(llm, gh, dry_run=False, verbose=False).run(repo="o/r", run_id=100, job_id=1)
+    assert changes(gh) == [] and s["outcome"] == "escalated"
+    assert llm.calls == 2 and s["llm_calls"] == 2
+    assert s["proposal"]["root_cause"] == "TestKV fails on every run"   # the investigation's
+    assert s["proposal"]["source"] == "agent"
+
+
+def test_without_an_answer_to_the_check_the_job_is_still_rerun(tmp):
+    """The model is unavailable: nothing else could be done, and a re-run
+    changes no code - so the classifier's word is enough, as before 3.67."""
+    def boom(messages):
+        raise RuntimeError("429 RESOURCE_EXHAUSTED quota")
+    gh = FakeGitHub(FILES, [job(1, LOG_FLAKY)])
+    s = Agent(ScriptedLLM([boom]), gh, dry_run=False, verbose=False).run(
+        repo="o/r", run_id=100, job_id=1)
+    assert s["outcome"] == "healed" and gh.writes == ["rerun"]
+    assert "unavailable to confirm" in s["proposal"]["explanation"]
+    assert s["proposal"]["source"] == "classifier"
+
+
+def test_the_rerun_check_can_be_switched_off(tmp):
+    saved = config.CONFIRM_RERUN
+    config.CONFIRM_RERUN = False
+    try:
+        gh = FakeGitHub(FILES, [job(1, LOG_FLAKY)])
+        llm = ScriptedLLM([])
+        s = Agent(llm, gh, dry_run=False, verbose=False).run(
+            repo="o/r", run_id=100, job_id=1)
+        assert llm.calls == 0 and s["outcome"] == "healed" and gh.writes == ["rerun"]
+    finally:
+        config.CONFIRM_RERUN = saved
 
 
 def test_flaky_below_the_rerun_threshold_goes_to_the_llm(tmp):
@@ -797,10 +849,31 @@ def test_model_queue_order_tiers_and_keys(tmp):
         except ValueError:
             pass
     # the default queue: best first, Gemini slots from the old settings
-    default = [s.id for s in mq.configured_queue(main="gemini-4-hydrogen", fallback="gemini-3.5-flash")]
-    assert default[0] == "gemini:gemini-4-hydrogen" and default[3] == "gemini:gemini-3.5-flash"
-    assert default[1] == "openrouter:openai/gpt-oss-120b:exacto" and len(default) == 7   # 3.57/3.58
-    assert default[4] == "groq:openai/gpt-oss-120b"
+    saved = config.ALLOW_PAID_MODELS
+    try:
+        config.ALLOW_PAID_MODELS = True                 # allow-paid-models: true
+        default = [s.id for s in mq.configured_queue(main="gemini-4-hydrogen",
+                                                     fallback="gemini-3.5-flash")]
+        assert default[0] == "gemini:gemini-4-hydrogen" and default[3] == "gemini:gemini-3.5-flash"
+        assert default[1] == "openrouter:openai/gpt-oss-120b:exacto" and len(default) == 7
+        assert default[4] == "groq:openai/gpt-oss-120b"
+        config.ALLOW_PAID_MODELS = False                # the default (3.67): free only
+        free = [s.id for s in mq.configured_queue(main="gemini-4-hydrogen",
+                                                  fallback="gemini-3.5-flash")]
+        assert free == [i for i in default if i != "openrouter:openai/gpt-oss-120b:exacto"]
+        assert mq.paid_left_out() == ["openrouter:openai/gpt-oss-120b:exacto"]
+        said = []
+        mq.build_queue(env={"OPENROUTER_API_KEY": "k"}, say=said.append, state_path=None,
+                       factory=lambda spec: None)
+        assert any("paid model(s) not used" in line for line in said)
+        # a queue the user writes is used as written, paid models included
+        os.environ["SH_MODEL_QUEUE"] = "openrouter:openai/gpt-oss-120b:exacto"
+        try:
+            assert [s.id for s in mq.configured_queue()] == ["openrouter:openai/gpt-oss-120b:exacto"]
+        finally:
+            del os.environ["SH_MODEL_QUEUE"]
+    finally:
+        config.ALLOW_PAID_MODELS = saved
     assert "gemini:gemini-3.5-flash" not in [s.id for s in mq.configured_queue(fallback="")]
     # only providers with a key are used
     said = []
@@ -1012,7 +1085,7 @@ def test_upstream_job_is_followed(tmp):
     gh = FakeGitHub(FILES, [
         job(2, LOG_DERIV, name="all-green", completed_at="2026-01-01T10:05:00Z"),
         job(1, LOG_FLAKY, name="build", completed_at="2026-01-01T10:01:00Z")])
-    llm = ScriptedLLM([])
+    llm = ScriptedLLM([CONFIRMED])
     s = Agent(llm, gh, dry_run=False, verbose=False).run(repo="o/r", run_id=100, job_id=2)
     assert s["upstream_hops"] == 1 and s["job_id"] == 1
     assert s["first_triage"]["label"] == "needs_traceback"
@@ -1028,14 +1101,107 @@ def test_upstream_missing_is_escalated(tmp):
 
 def test_failed_rerun_leads_to_investigation(tmp):
     gh = FakeGitHub(FILES, [job(1, LOG_FLAKY)], rerun_passes=False)
-    llm = ScriptedLLM([call("search_log", pattern="error"),
+    llm = ScriptedLLM([CONFIRMED,
+                       call("search_log", pattern="error"),
                        call("submit_diagnosis", category="flaky_infra",
                             root_cause="still timing out", action="rerun",
                             explanation="try again")])
     s = Agent(llm, gh, dry_run=False, verbose=False).run(repo="o/r", run_id=100, job_id=1)
     assert changes(gh) == ["rerun"]              # only ONE rerun, ever
-    assert llm.calls == 2 and s["outcome"] == "escalated"
+    assert llm.calls == 3 and s["outcome"] == "escalated"
     assert "already re-run once" in s["decision"]["reasons"][0]
+
+
+# 3.65 / 3.67: the demo-day break. "package shop" was deleted from line 1 of
+# orders_test.go, leaving the line empty. The agent put it back, but below the
+# blank lines, so gofmt still failed. Now the formatter tidies next to the fix.
+GO_BROKEN = '\n\nimport "testing"\n\nfunc TestLineTotal(t *testing.T) {\n}\n'
+GO_FIX = [call("read_repo_file", path="orders_test.go"),
+          call("submit_diagnosis", category="lint_build",
+               root_cause="orders_test.go has no package clause",
+               action="fix_pr", explanation="Put 'package shop' back.",
+               file_edits=[{"path": "orders_test.go", "replacements": [
+                   {"old": 'import "testing"',
+                    "new": 'package shop\n\nimport "testing"'}]}])]
+
+
+def _strip_leading_blank_lines(p, text):
+    return text.lstrip("\n")
+
+
+def test_the_formatter_tidies_the_lines_next_to_a_fix(tmp):
+    saved = formatters.run_formatter
+    formatters.run_formatter = _strip_leading_blank_lines     # stands in for gofmt
+    try:
+        gh = FakeGitHub({"orders_test.go": GO_BROKEN}, [job(1, LOG_TEST)])
+        s = Agent(ScriptedLLM(GO_FIX), gh, dry_run=False, verbose=False).run(
+            repo="o/r", run_id=100, job_id=1)
+        fixed = gh.trees[gh.branches[s["fix_branch"]]]["orders_test.go"]
+        assert fixed.startswith('package shop\n\nimport "testing"')
+        assert s["decision"]["formatting"] == [{"path": "orders_test.go", "tool": "gofmt",
+                                                "status": "formatted", "lines": 2}]
+        assert "tidied with gofmt" in gh.prs[0]["body"]
+        assert audit()[0]["attempts"][0]["formatting"][0]["status"] == "formatted"
+    finally:
+        formatters.run_formatter = saved
+
+
+def test_the_demo_day_break_with_the_real_gofmt(tmp):
+    if not shutil.which("gofmt"):
+        skip("gofmt is not installed")
+    gh = FakeGitHub({"orders_test.go": GO_BROKEN}, [job(1, LOG_TEST)])
+    s = Agent(ScriptedLLM(GO_FIX), gh, dry_run=False, verbose=False).run(
+        repo="o/r", run_id=100, job_id=1)
+    fixed = gh.trees[gh.branches[s["fix_branch"]]]["orders_test.go"]
+    assert fixed == 'package shop\n\nimport "testing"\n\nfunc TestLineTotal(t *testing.T) {\n}\n'
+
+
+def test_formatter_changes_far_from_the_fix_are_left_out(tmp):
+    original = "a\n\n\nb\nc\nd\ne\nf\ng\nh\n  i\n"
+    fixed = "a\n\n\nB\nc\nd\ne\nf\ng\nh\n  i\n"          # the fix: b -> B
+    formatted = "a\n\nB\nc\nd\ne\nf\ng\nh\ni\n"             # blank line + far indent
+    text, changed, far = formatters.keep_near_changes(original, fixed, formatted)
+    assert text == "a\n\nB\nc\nd\ne\nf\ng\nh\n  i\n"        # near: taken; far: not
+    assert changed == 1 and far == 1
+    # a new file is all fix: everything is taken
+    assert formatters.keep_near_changes(None, fixed, formatted)[0] == formatted
+
+
+def test_a_formatter_that_rewrites_too_much_or_fails_changes_nothing(tmp):
+    saved = formatters.run_formatter
+    try:
+        fixed = "".join(f"line {i}\n" for i in range(40))
+        original = fixed.replace("line 5\n", "LINE 5\n")
+        formatters.run_formatter = lambda p, t: t.upper()            # rewrites everything
+        r = formatters.format_edit("x.go", original, fixed, lambda n: None)
+        assert r["status"] == "too_big" and r["content"] == fixed
+        formatters.run_formatter = lambda p, t: None                 # missing or failed
+        r = formatters.format_edit("x.go", original, fixed, lambda n: None)
+        assert r["status"] == "unavailable" and r["content"] == fixed
+    finally:
+        formatters.run_formatter = saved
+
+
+def test_which_formatter_runs_depends_on_the_repository(tmp):
+    none = lambda name: None
+    assert formatters.plan("a/b.go", none)["tool"] == "gofmt"
+    assert formatters.plan("calc.py", none) is None                  # no black config
+    assert formatters.plan("src/a.ts", none) is None                 # no prettier config
+    assert formatters.plan("README.md", none) is None
+    black = formatters.plan("calc.py", {"pyproject.toml": "[tool.black]\nline-length = 100\n"}.get)
+    assert black["tool"] == "black" and "pyproject.toml" in black["configs"]
+    pretty = formatters.plan("src/a.ts", {".prettierrc": '{"semi": false}'}.get)
+    assert pretty["tool"] == "prettier"
+    # a settings file that is code is never run
+    assert formatters.plan("src/a.ts", {"prettier.config.js": "module.exports={}"}.get) is None
+    rust = formatters.plan("src/lib.rs", {"Cargo.toml": 'edition = "2024"\n'}.get)
+    assert rust["args"][:2] == ["--edition", "2024"]
+    # no secrets reach the formatter
+    os.environ["SH_TEST_API_KEY"] = "secret"
+    try:
+        assert "SH_TEST_API_KEY" not in formatters._clean_env()
+    finally:
+        del os.environ["SH_TEST_API_KEY"]
 
 
 def test_step_limit(tmp):

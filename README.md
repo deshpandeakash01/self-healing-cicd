@@ -13,7 +13,7 @@ It is packaged as a **GitHub Action**: a repository adds self-healing with one s
 ## How it works
 
 ```
-failed run ─► ingest ─► triage ──► confident flaky failure ─────────────► re-run
+failed run ─► ingest ─► triage ──► confident flaky failure ─► LLM agrees? ─► re-run
                           │
                           └──────► investigate (LLM + tools) ─► guardrail ─► act ─► verify
                                                                                ▲        │
@@ -21,25 +21,25 @@ failed run ─► ingest ─► triage ──► confident flaky failure ──�
 ```
 
 1. **Ingest:** downloads the failed job's log, plus the ends of the logs of other jobs that failed in the same run.
-2. **Triage:** a small classifier (TF-IDF + logistic regression, built from a dataset of 8,912 failed GitHub Actions logs from 106 repositories in 11 languages) labels the failure. It re-runs a clearly flaky failure on its own, with no LLM call. Anything else goes to the LLM, with the classifier's label as a hint only.
+2. **Triage:** a small classifier (TF-IDF + logistic regression, built from a dataset of 8,912 failed GitHub Actions logs from 106 repositories in 11 languages) labels the failure. For a clearly flaky failure, one short LLM call checks that a re-run is really what is needed; if the model disagrees, the failure is investigated in full. Anything else goes to the LLM, with the classifier's label as a hint only.
 3. **Investigate:** an LLM, taken from the **model queue** (below) and run through LangGraph, searches the log and reads repository files with tools. It then submits one diagnosis and one action. Fixes are exact text replacements, so it can safely edit files of any size.
 4. **Guardrail:** plain code, not a prompt, decides whether the action may happen. Each kind of failure has its own allowed actions. Workflow files, secrets and keys are never edited, a fix may change at most 5 files, and a whole file is replaced only after it has been read in full. Anything blocked becomes a hand-over, with the reasons recorded.
-5. **Act:** a fix is one commit on a new `self-heal/…` branch, and a pull request is opened against the branch that failed. The agent never pushes to an existing branch of yours.
+5. **Act:** the repository's formatter (gofmt, rustfmt, and black or prettier when the repository uses them) tidies the lines next to the fix, so a right fix does not fail a formatting check. A fix is one commit on a new `self-heal/…` branch, and a pull request is opened against the branch that failed. The agent never pushes to an existing branch of yours.
 6. **Verify and retry:** the agent waits for CI on the fix. If CI is still red, it reads the new log and tries once more on the same pull request. After that it hands over.
 
-**The model queue.** Free LLM tiers are small and often busy, so the agent works through a queue of models, best first. All are free except position 2, a very cheap paid route (about $0.04 / $0.17 per million tokens in / out) used when Gemini is busy or out of quota:
+**The model queue.** Free LLM tiers are small and often busy, so the agent works through a queue of models, best first. All are free except position 2, a very cheap paid route (about $0.04 / $0.17 per million tokens in / out). **It is used only when you turn it on** with the Action's `allow-paid-models: true` (or `SH_ALLOW_PAID_MODELS=1`); otherwise it is left out and nothing is ever charged:
 
 | # | Model | Provider | May open fix PRs |
 |---|---|---|---|
 | 1 | `gemini-4-hydrogen` | Gemini | yes |
-| 2 | `openai/gpt-oss-120b:exacto` (paid) | OpenRouter | yes |
+| 2 | `openai/gpt-oss-120b:exacto` (paid, opt-in) | OpenRouter | yes |
 | 3 | `nvidia/nemotron-3-ultra-550b-a55b:free` | OpenRouter | yes |
 | 4 | `gemini-3.5-flash` | Gemini | yes |
 | 5 | `openai/gpt-oss-120b` | Groq | yes |
 | 6 | `llama-3.3-70b-versatile` | Groq | no, diagnose only |
 | 7 | `google/gemma-4-26b-a4b-it:free` | OpenRouter | no, diagnose only |
 
-Groq's free tier allows 8,000 tokens a minute, which a long investigation outgrows, so Groq sits fifth. To stay completely free, leave out position 2 with `SH_MODEL_QUEUE` or the Action's `model-queue` input.
+Groq's free tier allows 8,000 tokens a minute, which a long investigation outgrows, so Groq sits fifth. A queue you write yourself (`SH_MODEL_QUEUE` or `model-queue`) is used exactly as written, paid models included.
 
 When a model is busy (503, timeout) or answers with nothing at all, it rests for a few minutes. When it runs out of its daily quota it is skipped until the reset. The **next model continues the same investigation**, given the earlier steps as plain text, so nothing read so far is lost. Only providers whose key is set join the queue. The queue remembers resting models between runs. Change it with `SH_MODEL_QUEUE` (`provider:model[@diagnose], ...`) or `--models`. Positions 1 and 4 are measured on the test repository; the others are ranked from their providers' descriptions, to be re-ranked from test results.
 
@@ -77,7 +77,7 @@ agent/              the agent (LangGraph graph, tools, guardrail, GitHub client,
   evaluate.py       scores rules / classifier / LLM / cascade on hand-labelled logs
 clean_and_label.py  log cleaning used by triage (and, originally, dataset labelling)
 data/classifier_logreg_shared_final.joblib   the trained classifier (scikit-learn 1.9.0)
-tests/test_agent.py 63 tests with a stand-in LLM and a stand-in GitHub; no key, no network
+tests/test_agent.py 71 tests with a stand-in LLM and a stand-in GitHub; no key, no network
 tests/fixtures/     four real failed-CI logs the tests use
 test_repo/          the demo repository: code, its CI, the Self-heal workflow, break_it.py
 export_agent_repo.py older deployment helper (copies the agent to its own repo); not needed with the Action
@@ -91,7 +91,7 @@ Requires Python 3.12+.
 
 ```bash
 pip install -r requirements-agent.txt
-python tests/test_agent.py              # 62 of 62 passed, 1 skipped (needs research data)
+python tests/test_agent.py              # 70 of 70 passed, 1 skipped (needs research data)
 ```
 
 The run commands below need settings in your environment, never in a file:
@@ -162,7 +162,8 @@ The Action has its own loop guards. It never runs for a re-run, for the agent's 
 | Input | Default | Meaning |
 |---|---|---|
 | `github-token` | (required) | token described above |
-| `google-api-key`, `groq-api-key`, `openrouter-api-key` | (at least one) | model keys; each adds its provider's models to the queue |
+| `google-api-key`, `groq-api-key`, `openrouter-api-key` | (at least one) | model keys; each adds its provider's free models to the queue |
+| `allow-paid-models` | `false` | `true` also uses the built-in queue's paid model (OpenRouter credit) |
 | `model-queue` | built-in queue | your own queue, best first: `provider:model[@diagnose], ...` |
 | `live` | `false` | `true` lets it re-run jobs, push fix branches, open pull requests and comment |
 | `model` | agent default | the first Gemini model in the built-in queue |
