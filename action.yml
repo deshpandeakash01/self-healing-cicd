@@ -24,10 +24,7 @@
 # the run's summary page and nothing in the repository changes.
 
 name: Self-Healing CICD Agent
-description: >-
-  Diagnose a failed CI run with a classifier and a queue of free LLMs, then
-  re-run it, open a fix pull request, or hand it to a person - and check CI
-  afterwards.
+description: Diagnoses a failed CI run, then re-runs it, opens a fix pull request or hands it to a person, and checks CI afterwards.
 author: deshpandeakash01
 branding:
   icon: activity
