@@ -10,6 +10,14 @@ A failure only counts as healed when CI passes afterwards. Every run is written 
 
 It is packaged as a **GitHub Action**: a repository adds self-healing with one short workflow file (see *Automatic healing*).
 
+**Quick start**
+
+1. Create a fine-grained token for your repository (Contents, Pull requests and Actions: read and write) and save it as the secret `SELF_HEAL_TOKEN`. Save at least one model key as a secret too: `GOOGLE_API_KEY`, `GROQ_API_KEY` or `OPENROUTER_API_KEY`.
+2. Copy the workflow under *Automatic healing* into `.github/workflows/self-heal.yml` on your default branch, and change `workflows: ["CI"]` to the `name:` of your own CI workflow.
+3. Let CI fail once. The agent runs as a **dry run**: its diagnosis appears on the run's summary page and nothing in the repository changes. Add `live: true` when you trust it, and it starts opening fix pull requests for you to review.
+
+Free models only, unless you add `allow-paid-models: true`. Any language works; it has been tested on 11.
+
 ## How it works
 
 ```
@@ -45,21 +53,28 @@ When a model is busy (503, timeout) or answers with nothing at all, it rests for
 
 **What backs each change.** An early failure can hide later ones: a broken install stops lint and tests from ever running. The agent may fix faults it finds by reading the code, but it labels every edit either as backed by the CI log (with line numbers) or as found in the code only. "Log" claims are checked against the cited lines. The pull request lists code-only changes separately, under *please check these first*.
 
-## Results so far
+## Results
 
-These results come from a small test repository, [`selfheal-test`](https://github.com/deshpandeakash01/selfheal-test), which is broken on purpose with `test_repo/break_it.py`. Each case was run on real GitHub with `gemini-4-hydrogen`.
+**Test campaign (30 Nov 2026).** Twelve small test repositories, one per language (Python, JavaScript, Go, Rust, Java, Kotlin, Scala, Ruby, PHP, C++, C#), each broken on purpose in three cases: *easy* (one fault, one file), *medium* (two faults in two files failing two jobs, or a wrong test) and *hard* (faults in layers, where the first hides the others). Each case ran on real GitHub and was graded against the correct code.
 
-| Case | What it tests | Result |
+| | Healed correctly | Handed over | Left red | Wrong fix |
+|---|---|---|---|---|
+| First try, 33 cases | 21 (64%) | 7 | 4 | 1 |
+| After the fixes the campaign led to | 30 (91%) | 2 | 0 | 1 |
+
+The agent changed during the campaign, so both numbers are reported. The one harmful outcome is a fix that makes CI green and is still wrong: the model invented behaviour (a tax, a surcharge) to satisfy a test whose expected value was the real mistake. CI cannot see that; a reviewer can. This is why every fix is a pull request.
+
+**Replay of real failures (1 Dec 2026).** 142 failed runs from 79 open-source projects (Rails, Netty, Tokio, Guava, protobuf, …), each replayed in dry run on the saved log and the repository as it was at the failing commit, and compared with what the maintainers did next.
+
+| What the maintainers did | Cases | Agent |
 |---|---|---|
-| test, lint, dependency | one-line faults | healed (pull request) |
-| two-bugs | one fix that must touch two files | healed, one pull request |
-| hidden | a second bug that the first log cannot show | healed |
-| wrong-test | the test is wrong, the code is right | healed by fixing the test; code left alone |
-| workflow | a fault in a file the agent may not edit | handed over; nothing written |
-| flaky | a transient failure | healed by re-running; no pull request |
-| gauntlet | four faults in two layers, two jobs failing at once | healed automatically: all four fixed in one commit, first attempt |
+| a small code fix | 47 | fix in the same files 14 (30%), in other files 5, handed over 22, re-run 6 |
+| re-ran it and it passed | 4 | re-run 1, handed over 3 |
+| a large change, or never went green | 91 | not graded |
 
-These are single runs on a test repository, with faults written by the author. They show the agent *can* do these things, not how often it does. The model ignores the temperature setting, so runs are not exactly repeatable. A systematic evaluation is future work.
+"Same files" is not proof that a fix is right: nobody ran the proposed fixes. The agent proposed no destructive change, and handed about half of the real failures to a person rather than guess.
+
+**Cost.** Everything run with the optional paid model so far (most of the replay and part of the campaign) cost about $0.33 in total: well under a cent per failure. With free models only, it costs nothing.
 
 ## Repository layout
 
@@ -187,7 +202,12 @@ It writes `dashboard.html`. The page shows outcome counts, median time to heal a
 
 ## Limitations
 
-- It has been tested on one small Python repository. Logs from other languages are triaged, but repairing them is untested.
+- It has been tested on small test repositories in 11 languages and in dry run on 142 real failures, not yet over weeks on a real team's repository.
+- Very large repositories are harder: the model sees at most a few hundred file names, and very long logs are cut.
 - Free tiers are small (Gemini about 20 requests a day per model; OpenRouter free models 50 a day) and often busy. The model queue spreads the work across providers, but a day of heavy testing can still use them all up. One investigation uses a few requests, up to about 15 for a hard case.
 - Free models may log prompts and use them for training. For a private repository, set your own `model-queue` with providers you accept.
 - A fix can be wrong in ways CI does not catch. Every change arrives as a pull request for a person to review; nothing is merged automatically.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

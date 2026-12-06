@@ -9,6 +9,7 @@
 # 2. ... except these.
 !/.gitignore
 !/README.md
+!/LICENSE
 !/action.yml
 !/requirements-agent.txt
 !/clean_and_label.py
